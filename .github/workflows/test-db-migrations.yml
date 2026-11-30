@@ -46,3 +46,43 @@ jobs:
 
       - run: npm ci
       - run: npm run test:db:migrations
+
+  adoption-pg17:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+        shell: bash
+    env:
+      TEST_PG_BIN: /usr/lib/postgresql/17/bin
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+
+      - name: Install PostgreSQL 17 from the PostgreSQL Apt Repository
+        run: |
+          sudo curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /etc/apt/keyrings/pgdg.asc
+          echo 'deb [signed-by=/etc/apt/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main' | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update
+          # The suite initializes its own cluster. Skip the package's default cluster.
+          echo 'create_main_cluster = false' | sudo tee -a /etc/postgresql-common/createcluster.conf
+          sudo apt-get install -y --no-install-recommends postgresql-17
+
+      - name: Verify PostgreSQL 17 binaries
+        run: |
+          for tool in initdb pg_ctl postgres; do
+            binary="$TEST_PG_BIN/$tool"
+            version=$("$binary" --version)
+            echo "$binary: $version"
+            [[ "$version" == "$tool (PostgreSQL) 17."* ]] || exit 1
+          done
+
+      - run: npm ci
+      - run: npm run test:db:adoption
