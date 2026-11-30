@@ -150,6 +150,11 @@ async function main() {
       assert.equal(result.code, 0, result.output);
       return result.output;
     }
+    if (process.argv[2] === "--adoption") {
+      const { testAdoption } = require("./test-db-adoption");
+      await testAdoption(client, () => connect(root), cli, cliEnv);
+      return;
+    }
     await cli("apply-db.js");
     const tables = (await client.query("SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename")).rows.map((r) => r.tablename);
     assert.deepEqual(tables, ["activity_logs","admin_audit_logs","lugares","maintenance_images","maintenance_plans","mantenimiento","push_notification_events","push_subscriptions","schema_migrations","users","vehiculos"]);

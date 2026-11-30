@@ -74,15 +74,23 @@ Límites actuales: espera por locks DDL de 10 segundos y sentencias de 120 segun
 
 El motor inspecciona objetos en `public`, otros schemas de usuario, rutinas, tipos y extensiones. Si existe contenido sin historial, **se detiene sin crear tablas ni baseline**. Un historial vacío, incompleto o desconocido también exige reconciliación. No basta que no haya filas en `users`.
 
-La adopción histórica queda deliberadamente fuera del automatismo:
+### Adopción histórica de baseline_013 (PostgreSQL 17)
 
-1. Obtener autorización específica, backup verificable y una ventana sin otros escritores de esquema.
-2. Inspeccionar el esquema real: columnas, tipos, defaults, nulabilidad, índices, constraints y reglas de borrado; contrastarlo con esta baseline. Revisar separadamente invariantes de datos y el estado de activación de usuarios. No inferirlo del HEAD ni del nombre de archivos.
-3. Documentar diferencias y probar correcciones mínimas en un entorno de ensayo autorizado. No ejecutar 001–013 en bloque ni volver a copiar `is_approved` a `is_active`.
-4. Preparar y revisar un script de adopción específico: bajo lock y transacción, verificar precondiciones exactas y crear un registro de baseline que certifique equivalencia estructural comprobada, **no ejecución ficticia de históricos**. Adjuntar evidencia, SHA de código, checksum y responsable. Este cambio no incluye ni ejecuta ese script.
-5. Si no puede demostrarse equivalencia, detenerse. Solo después de la reconciliación autorizada podrá usarse el runner incremental.
+`db:adopt` es una operación manual para las diez tablas de la aplicación en `public`. El comando solo admite dos estados. Para una primera adopción exige el esquema de referencia con sus 116 columnas, las tres columnas `user_id` de `vehiculos`, `lugares` y `mantenimiento` anulables y ausencia de historial. En un reintento exige la estructura final y una única fila válida de baseline. Un estado parcial, una base vacía o una base con incrementales aplicadas requieren otro procedimiento.
 
-Prohibido usar estos pasos para conectarse a Neon, modificar producción, restaurar backups productivos o desplegar sin autorización específica. La confirmación de destino no levanta esa prohibición.
+La referencia de `scripts/adoption-pg17.json` procede de un bootstrap limpio en PostgreSQL 17.12. La prueba reconstruye el catálogo final a partir de `schema.sql` y del DDL del historial del motor. Para reproducir el catálogo histórico, quita el historial y permite NULL en las tres columnas **solo en el clúster descartable**. En ambos estados compara las huellas de relaciones, columnas y defaults, índices, constraints, secuencias y triggers. Incluye acciones de FK, estado de validación y habilitación, índices funcionales y predicados. También comprueba el SHA-256 del archivo de baseline. El orden físico de las columnas, OID, propietarios, ACL y valores actuales de las secuencias quedan fuera de la comparación. El alcance comprende el esquema de la aplicación, sus FK entrantes y los event triggers activos de la base.
+
+1. Antes de considerar una ejecución, revisar el cambio y los resultados de la prueba. Para cualquier intervención productiva se requieren autorización expresa posterior, backup con restauración verificada y una ventana que excluya otros escritores de esquema, también en herramientas ajenas al motor. Medir la duración en un ensayo de volumen representativo. El advisory lock coordina a los clientes del motor y los locks de tabla bloquean escrituras mientras dura la transacción. Un administrador todavía podría crear objetos nuevos mediante DDL concurrente.
+2. Desde el checkout revisado, configurar las variables `MIGRATION_DB_*` indicadas arriba con la identidad verificada del destino y del rol. Usar una conexión directa o con afinidad de sesión. El rol necesita consultar y bloquear las tablas, alterar las tres tablas de propietarios y crear el historial en `public`. El comando usa la misma confirmación, validación de base y rol efectivos y política TLS que el motor.
+3. El comando manual, desde `backend`, es `npm run db:adopt`. En una sola transacción toma locks de tabla, compara el catálogo y busca NULL, referencias huérfanas en todas las FK y diferencias de propietario o vehículo entre mantenimientos, lugares, vehículos, planes y eventos. Solo al superar esos controles aplica los tres `SET NOT NULL`, crea el historial e inserta `baseline_013`. Revalida el catálogo final y el historial antes del commit. La adopción preserva las filas de aplicación y excluye los archivos históricos 001–013.
+4. En el ensayo autorizado, verificar el resultado con `npm run db:history`. Debe contener solo `baseline_013`, `schema.sql`, tipo `baseline`, éxito, fecha y el digest que devuelve `sha256sum src/db/schema.sql`. Archivar SHA del código, digest, resultado y responsable. Si se perdió la conexión durante el commit, restablecer el destino confirmado y consultar el historial. Repetir `db:adopt` sobre un estado final válido devuelve `skipped` y conserva la fecha original.
+5. Un error de estructura identifica la sección del catálogo que difiere. Investigar la definición en un entorno autorizado y contrastarla con la referencia. Ante permisos insuficientes, contención o divergencia se aborta la transacción. Detener la adopción hasta resolver la causa y repetir el ensayo. No alterar huellas ni registros de historial para forzar equivalencia.
+
+La preparación de este procedimiento deja pendiente la decisión sobre producción. Para reproducir el ensayo local, desde `backend`, con los binarios de PostgreSQL 17 disponibles para un usuario sin privilegios de root:
+
+```sh
+env -i PATH=/usr/local/bin:/usr/bin:/bin TEST_PG_BIN=/usr/lib/postgresql/17/bin npm run test:db:adoption
+```
 
 ## Pruebas descartables
 

@@ -14,6 +14,8 @@
     "db:migrate:selected": "node scripts/apply-selected-migrations.js",
     "users:preview-usernames": "node scripts/preview-usernames.js",
     "test:integration:isolated": "node scripts/integration-isolated.js",
+    "db:adopt": "node scripts/db-migrations.js adopt",
+    "test:db:adoption": "node scripts/test-db-migrations.js --adoption",
     "db:history": "node scripts/db-migrations.js history",
     "test:db:migrations": "node scripts/test-db-migrations.js",
     "db:migrate": "node scripts/db-migrations.js migrate",

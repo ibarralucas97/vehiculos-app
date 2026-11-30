@@ -122,15 +122,29 @@ async function record(client, item) {
     VALUES ($1,$2,$3,$4,TRUE)`, [item.id,item.filename,item.checksum,item.kind]);
 }
 
+async function registerBaseline(client, baseline) {
+  await client.query(`CREATE TABLE public.schema_migrations (
+    id TEXT PRIMARY KEY, filename TEXT NOT NULL UNIQUE,
+    checksum TEXT NOT NULL CHECK (checksum ~ '^[a-f0-9]{64}$'),
+    kind TEXT NOT NULL CHECK (kind IN ('baseline','migration')),
+    applied_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    success BOOLEAN NOT NULL CHECK (success = TRUE)
+  )`);
+  await record(client, baseline);
+}
+
 async function transaction(client, action) {
   await client.query("BEGIN");
-  try { await action(); await client.query("COMMIT"); }
-  catch (error) { await client.query("ROLLBACK"); throw error; }
+  try {
+    const result = await action();
+    await client.query("COMMIT");
+    return result;
+  } catch (error) { await client.query("ROLLBACK"); throw error; }
 }
 
 async function execute(client, mode, { dbDir = DB_DIR, selected = [] } = {}) {
   const catalog = readCatalog(dbDir);
-  if (!["bootstrap", "migrate", "selected", "history"].includes(mode)) fail("Modo invalido");
+  if (!["bootstrap", "migrate", "selected", "history", "adopt"].includes(mode)) fail("Modo invalido");
   const requested = new Set();
   if (mode === "selected") {
     if (!selected.length) fail("Indica archivos incrementales desde 014; 001-013 estan archivados.");
@@ -147,6 +161,17 @@ async function execute(client, mode, { dbDir = DB_DIR, selected = [] } = {}) {
     await client.query("SET search_path TO public");
     await client.query("SET lock_timeout TO '10s'");
     await client.query("SET statement_timeout TO '120s'");
+    if (mode === "adopt") {
+      const { adoptHistorical } = require("./adopt-historical");
+      return await transaction(client, async () => {
+        await client.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
+        const exists = await hasHistory(client);
+        const result = await adoptHistorical(client, catalog.baseline, exists, registerBaseline);
+        const rows = await history(client, catalog);
+        if (rows.length !== 1) fail("La adopcion requiere exclusivamente baseline_013.");
+        return result;
+      });
+    }
     const exists = await hasHistory(client);
     if (!exists) {
       await assertEmpty(client);
@@ -154,14 +179,7 @@ async function execute(client, mode, { dbDir = DB_DIR, selected = [] } = {}) {
       validateTransactionalSql(catalog.baseline.sql, "schema.sql");
       await transaction(client, async () => {
         await client.query(catalog.baseline.sql);
-        await client.query(`CREATE TABLE public.schema_migrations (
-          id TEXT PRIMARY KEY, filename TEXT NOT NULL UNIQUE,
-          checksum TEXT NOT NULL CHECK (checksum ~ '^[a-f0-9]{64}$'),
-          kind TEXT NOT NULL CHECK (kind IN ('baseline','migration')),
-          applied_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
-          success BOOLEAN NOT NULL CHECK (success = TRUE)
-        )`);
-        await record(client, catalog.baseline);
+        await registerBaseline(client, catalog.baseline);
       });
       return { applied: [BASELINE_ID], skipped: [] };
     }
